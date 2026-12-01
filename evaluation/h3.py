@@ -35,6 +35,7 @@ from statistics import median
 import numpy as np
 
 from evaluation.evaluate import in_scope_labels, load_gold, load_predictions
+from evaluation.stats import Scored, Split, f1_from_counts, one_sided, resample_weights, weighted_ap
 from src.holdout import load_hidden
 
 RUNS = Path("runs")
@@ -45,89 +46,15 @@ METRICS = [f"recall@{k}" for k in KS] + ["average_precision", "micro_f1", "macro
 LEXICAL = Path("eda_results/lexical_overlap_pairs.csv")
 
 
-# ---------------------------------------------------------------- data as arrays
-
-class Split:
-    """Gold labels of the test split as arrays. Rows are sentences, columns the 40 in-scope labels."""
-
-    def __init__(self, gold, labels, group):
-        self.keys = sorted(gold)
-        self.labels = labels
-        col = {t: j for j, t in enumerate(labels)}
-        self.group = np.array([col[t] for t in group])
-        docs = sorted({d for d, _ in self.keys})
-        self.docs = docs
-        doc_index = {d: i for i, d in enumerate(docs)}
-        self.sent_doc = np.array([doc_index[d] for d, _ in self.keys])
-        self.G = np.zeros((len(self.keys), len(labels)), dtype=bool)
-        for i, key in enumerate(self.keys):
-            for t in gold[key]:
-                if t in col:
-                    self.G[i, col[t]] = True
-
-
-class Scored:
-    """One predictions file as arrays: final predictions P and ranks of every technique."""
-
-    def __init__(self, split, preds):
-        n, m = len(split.keys), len(split.labels)
-        self.P = np.zeros((n, m), dtype=bool)
-        self.S = np.full((n, m), -np.inf)
-        col = {t: j for j, t in enumerate(split.labels)}
-        for i, key in enumerate(split.keys):
-            p = preds[key]
-            for t in p["predicted"]:
-                if t in col:
-                    self.P[i, col[t]] = True
-            for t, s in (p["scores"] or {}).items():
-                if t in col:
-                    self.S[i, col[t]] = s
-        self.rank = ranks(self.S)
-
-
-def ranks(S):
-    """0-based rank of each technique per sentence, best first; ties broken by column (= technique id,
-    as evaluate.recall_at_k does). Unscored techniques (-inf) get rank m: never in any top k."""
-    order = np.lexsort((np.broadcast_to(np.arange(S.shape[1]), S.shape), -S), axis=1)
-    rank = np.empty_like(order)
-    rank[np.arange(S.shape[0])[:, None], order] = np.arange(S.shape[1])
-    rank[~np.isfinite(S)] = S.shape[1]
-    return rank
-
-
 def random_scored(split, rng):
     """A random ranking per sentence with the top RANDOM_K predicted: the chance baseline."""
     S = rng.random((len(split.keys), len(split.labels)))
-    r = Scored.__new__(Scored)
-    r.S, r.rank = S, ranks(S)
+    r = Scored.from_arrays(None, S)
     r.P = r.rank < RANDOM_K
     return r
 
 
-# ---------------------------------------------------------------- weighted metrics
-
-def weighted_ap(y, s, w):
-    """Average precision (as sklearn's average_precision_score) with sample weights; tied scores
-    share one threshold."""
-    keep = w > 0
-    y, s, w = y[keep], s[keep], w[keep]
-    if not (w * y).sum():
-        return 0.0
-    order = np.argsort(-s, kind="stable")
-    y, s, w = y[order], s[order], w[order]
-    last = np.r_[np.flatnonzero(np.diff(s)), len(s) - 1]  # last index of each distinct score
-    tp = np.cumsum(w * y)[last]
-    fp = np.cumsum(w * (1 - y))[last]
-    precision = tp / (tp + fp)
-    recall_step = np.diff(np.r_[0.0, tp]) / tp[-1]
-    return float((recall_step * precision).sum())
-
-
-def f1_from_counts(tp, fp, fn):
-    p = np.divide(tp, tp + fp, out=np.zeros_like(tp), where=(tp + fp) > 0)
-    r = np.divide(tp, tp + fn, out=np.zeros_like(tp), where=(tp + fn) > 0)
-    return np.divide(2 * p * r, p + r, out=np.zeros_like(tp), where=(p + r) > 0)
-
+# ---------------------------------------------------------------- metrics
 
 def metrics(split, scored, w):
     """Every H3 metric for one system on the withheld group, sentences weighted by w."""
@@ -200,11 +127,9 @@ def load_runs(split, pattern):
 def bootstrap(split, systems, comparisons, boot, seed):
     """Per resample: each system's seed-mean metrics and a fresh random ranking's metrics."""
     rng = np.random.default_rng(seed)
-    n_docs = len(split.docs)
     draws = {name: {m: [] for m in METRICS} for name in [*systems, "random"]}
     for _ in range(boot):
-        doc_w = np.bincount(rng.integers(0, n_docs, n_docs), minlength=n_docs).astype(float)
-        w = doc_w[split.sent_doc]
+        w = resample_weights(split, rng)
         for name, runs in systems.items():
             for m, v in mean_over(runs, split, w).items():
                 draws[name][m].append(v)
@@ -216,10 +141,7 @@ def bootstrap(split, systems, comparisons, boot, seed):
     for label, (a, b) in comparisons.items():
         tests[label] = {}
         for m in METRICS:
-            diff = draws[a][m] - draws[b][m]
-            tests[label][m] = {"mean_diff": float(diff.mean()),
-                               "ci95": [float(np.quantile(diff, 0.025)), float(np.quantile(diff, 0.975))],
-                               "p_one_sided": float(((diff <= 0).sum() + 1) / (len(diff) + 1))}
+            tests[label][m] = one_sided(draws[a][m] - draws[b][m])
     return tests
 
 

@@ -1,7 +1,7 @@
 # `uv run` installs anything missing from uv.lock before running.
 PYTHON ?= uv run python
 
-.PHONY: setup techniques fetch dataset eda holdout test evaluate random-baseline train-retriever predict-retriever retriever crossfit mine train-verifier predict-verifier verifier curves h3 llm-baseline smoke
+.PHONY: setup techniques fetch dataset eda holdout test evaluate random-baseline train-retriever predict-retriever retriever crossfit mine train-verifier predict-verifier verifier curves h1h2 h3 results report llm-baseline smoke
 
 setup:
 	uv sync
@@ -83,10 +83,24 @@ verifier: mine train-verifier predict-verifier
 curves:
 	$(PYTHON) -m evaluation.curves --run $(RUN)
 
+# Hypotheses 1 and 2 on the full run: bootstrap tests, stage 1 vs verifier, PR curves.
+# Writes evaluation/results/h1h2.json and pr_curves.png.
+h1h2:
+	$(PYTHON) -m evaluation.h1h2
+
 # Hypothesis 3: withheld techniques vs random ranking and vs trained-on (needs the withheld run,
 # `make retriever crossfit verifier RUN=withheld SEED=0..2`). Writes evaluation/results/h3.json.
 h3:
 	$(PYTHON) -m evaluation.h3
+
+# Snapshot of runs/ (gitignored) for the report notebook: notebook/Final-report.ipynb.
+results: h1h2 h3
+	$(PYTHON) -m evaluation.curves > /dev/null
+	$(PYTHON) -m evaluation.collect
+
+# Re-execute the final report notebook against the snapshot (run `make results` first after retraining).
+report:
+	uv run jupyter nbconvert --to notebook --execute --inplace notebook/Final-report.ipynb
 
 # Reference baseline: a local LLM through Ollama, zero-shot (needs `ollama serve` and the model pulled).
 # ~5 hours for dev + test; rerun to resume. One set of predictions serves both run types:
