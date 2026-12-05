@@ -42,6 +42,10 @@ metrics. Every sentence of the split must be present.
 make evaluate PRED=runs/retriever/test.jsonl              # full run; SPLIT=dev to score dev
 make evaluate PRED=runs/retriever_withheld/test.jsonl WITHHELD=1   # withheld run
 make random-baseline                                      # chance-level floor for hypothesis 3
+make h1h2                                                 # H1/H2: bootstrap tests, stage 1 vs verifier, PR curves
+make h3                                                   # H3: withheld techniques vs random and vs trained-on
+make results                                              # both, plus a snapshot of runs/ in evaluation/results/
+make report                                               # re-execute notebook/Final-report.ipynb
 make test                                                 # checks the scoring math
 ```
 
